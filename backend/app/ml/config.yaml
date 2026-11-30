@@ -1,0 +1,73 @@
+# MaintainerOS Centralized ML Configuration
+# All tunable parameters, taxonomies, thresholds, and promotion gates live here.
+
+random_seed: 42
+dataset_version_prefix: "mos-ds"
+
+classification:
+  categories:
+    - "Bug"
+    - "Feature Request"
+    - "Documentation"
+    - "Question"
+    - "Support"
+    - "Other"
+  label_mapping:
+    bug: "Bug"
+    defect: "Bug"
+    regression: "Bug"
+    crash: "Bug"
+    type/bug: "Bug"
+    kind/bug: "Bug"
+    enhancement: "Feature Request"
+    feature: "Feature Request"
+    feature-request: "Feature Request"
+    type/feature: "Feature Request"
+    kind/feature: "Feature Request"
+    docs: "Documentation"
+    documentation: "Documentation"
+    type/docs: "Documentation"
+    question: "Question"
+    faq: "Question"
+    discussion: "Question"
+    support: "Support"
+    help: "Support"
+    help wanted: "Support"
+    triage: "Other"
+    chore: "Other"
+    maintenance: "Other"
+  uncertainty_threshold: 0.45
+  optuna_trials: 12
+  tfidf_max_features: 12000
+  promotion_gate:
+    min_macro_f1: 0.55
+
+retrieval:
+  embedding_dim: 384
+  default_top_k: 5
+  min_similarity: 0.15
+  tfidf_svd_components: 384
+  sentence_transformer_model: "sentence-transformers/all-MiniLM-L6-v2"
+
+resolution_risk:
+  horizon_days: 30
+  high_risk_threshold: 0.65
+  medium_risk_threshold: 0.40
+  optuna_trials: 15
+  promotion_gate:
+    min_pr_auc: 0.55
+    max_brier_score: 0.30
+
+anomaly_detection:
+  granularity: "weekly"
+  rolling_window_periods: 6
+  zscore_threshold: 2.5
+  isolation_forest_contamination: 0.12
+  vae_latent_dim: 4
+  vae_epochs: 40
+  vae_learning_rate: 0.01
+  vae_quantile_threshold: 0.90
+
+monitoring:
+  drift_psi_threshold: 0.25
+  drift_ks_pvalue_threshold: 0.05

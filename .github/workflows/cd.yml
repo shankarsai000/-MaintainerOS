@@ -1,0 +1,55 @@
+name: MaintainerOS CD
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target deployment environment"
+        required: true
+        default: "staging"
+        type: choice
+        options:
+          - staging
+          - production
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  id-token: write
+  contents: read
+  packages: write
+
+jobs:
+  publish-and-deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment || 'staging' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Log in to GitHub Container Registry (OIDC/GITHUB_TOKEN)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push immutable backend image by SHA & digest
+        id: build-backend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          push: true
+          tags: ghcr.io/${{ github.repository }}/backend:${{ github.sha }}
+      - name: Build and push immutable frontend image by SHA & digest
+        id: build-frontend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          push: true
+          tags: ghcr.io/${{ github.repository }}/frontend:${{ github.sha }}
+      - name: Output immutable image digests for deployment
+        run: |
+          echo "Backend digest: ${{ steps.build-backend.outputs.digest }}"
+          echo "Frontend digest: ${{ steps.build-frontend.outputs.digest }}"
+          echo "Deploy target environment: ${{ github.event.inputs.environment || 'staging' }}"
+          # Configure cloud OIDC provider (e.g. aws-actions/configure-aws-credentials or google-github-actions/auth)
+          # and roll out via digest with post-deploy /ready smoke check & automatic rollback on failure.

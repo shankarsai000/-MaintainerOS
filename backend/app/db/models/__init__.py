@@ -1,0 +1,43 @@
+"""Export all ORM models for Alembic autogenerate and application imports."""
+
+from app.db.models.entities import (
+    Anomaly,
+    AuditLog,
+    GitHubInstallation,
+    GitHubWebhookEvent,
+    Issue,
+    IssueComment,
+    IssueEmbedding,
+    IssueSnapshot,
+    MLExperiment,
+    ModelVersion,
+    Organization,
+    Prediction,
+    PredictionExplanation,
+    Repository,
+    RepositoryHealthMetric,
+    RepositorySyncJob,
+    User,
+    UserFeedback,
+)
+
+__all__ = [
+    "User",
+    "Organization",
+    "GitHubInstallation",
+    "Repository",
+    "RepositorySyncJob",
+    "Issue",
+    "IssueSnapshot",
+    "IssueComment",
+    "GitHubWebhookEvent",
+    "MLExperiment",
+    "ModelVersion",
+    "IssueEmbedding",
+    "Prediction",
+    "PredictionExplanation",
+    "RepositoryHealthMetric",
+    "Anomaly",
+    "UserFeedback",
+    "AuditLog",
+]
