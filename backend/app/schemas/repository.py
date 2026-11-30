@@ -9,10 +9,30 @@ from pydantic import BaseModel, Field
 
 
 class RepositoryConnectRequest(BaseModel):
-    owner: str = Field(..., min_length=1, max_length=128)
-    name: str = Field(..., min_length=1, max_length=128)
+    repo_url: str | None = Field(
+        default=None,
+        max_length=512,
+        description="GitHub repository URL (https://github.com/owner/repo) or owner/name shorthand.",
+    )
+    owner: str | None = Field(default=None, max_length=128)
+    name: str | None = Field(default=None, max_length=128)
+    verify_account_ownership: bool = False
+    run_full_workflow: bool = True
     sync_immediately: bool = True
     max_issues: int = Field(default=100, ge=10, le=1000)
+
+
+class GitHubAccountRepoItem(BaseModel):
+    github_repo_id: int
+    owner_login: str
+    name: str
+    full_name: str
+    html_url: str
+    description: str | None = None
+    private: bool = False
+    open_issues_count: int = 0
+    stargazers_count: int = 0
+    permissions: dict[str, bool] = Field(default_factory=dict)
 
 
 class SyncJobResponse(BaseModel):
@@ -57,6 +77,8 @@ class RepositoryDetailResponse(RepositorySummaryResponse):
     category_breakdown: dict[str, int] = Field(default_factory=dict)
     high_risk_count: int = 0
     latest_health: dict[str, Any] | None = None
+    ownership_verified: bool = False
+    workflow_summary: dict[str, Any] | None = None
 
 
 class RepositoryListResponse(BaseModel):

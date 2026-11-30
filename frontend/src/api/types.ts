@@ -47,6 +47,32 @@ export interface RepositorySummary {
   latest_sync_status: string | null;
 }
 
+export interface WorkflowSummary {
+  models_ready: boolean;
+  trained_models_during_onboarding: boolean;
+  active_model_versions: Record<string, string | null>;
+  issues_analyzed: number;
+  embeddings_indexed: number;
+  classifications_created: number;
+  duplicates_evaluated: number;
+  risk_explanations_created: number;
+  health_periods_computed: number;
+  anomalies_detected: number;
+}
+
+export interface GitHubAccountRepoItem {
+  github_repo_id: number;
+  owner_login: string;
+  name: string;
+  full_name: string;
+  html_url: string;
+  description: string | null;
+  private: boolean;
+  open_issues_count: number;
+  stargazers_count: number;
+  permissions: Record<string, boolean>;
+}
+
 export interface RepositoryDetail extends RepositorySummary {
   recent_sync_jobs: SyncJob[];
   category_breakdown: Record<string, number>;
@@ -58,6 +84,8 @@ export interface RepositoryDetail extends RepositorySummary {
     backlog_size: number;
     median_resolution_hours: number | null;
   } | null;
+  ownership_verified?: boolean;
+  workflow_summary?: WorkflowSummary | null;
 }
 
 export interface IssueSummary {

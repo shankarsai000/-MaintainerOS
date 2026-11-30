@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import json
 import sys
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
+
+import pandas as pd
+from sqlalchemy.orm import Session
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -20,6 +24,7 @@ from app.ml.classification.classifier import (
     train_tfidf_logreg_baseline,
 )
 from app.ml.classification.transformer_classifier import get_transformer_capabilities
+from app.ml.data.bootstrap_corpus import get_bootstrap_training_dataframes
 from app.ml.data.dataset_builder import (
     build_classification_dataset,
     build_resolution_risk_dataset,
@@ -37,22 +42,41 @@ from app.services.model_registry_service import check_promotion_gate, promote_ca
 logger = get_logger(__name__)
 
 
-def run_training_pipeline() -> dict:
+def run_training_pipeline(
+    db_session: Session | None = None,
+    *,
+    allow_bootstrap_fallback: bool = True,
+) -> dict:
     settings = get_settings()
     ml_cfg = settings.load_ml_config()
     seed = int(ml_cfg.get("random_seed", 42))
     artifact_root = settings.resolve_path(settings.model_artifact_dir)
     timestamp_tag = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
-    report: dict = {"timestamp": timestamp_tag, "models": {}, "transformer_runtime": get_transformer_capabilities()}
+    report: dict = {
+        "timestamp": timestamp_tag,
+        "models": {},
+        "used_cold_start_bootstrap": False,
+        "transformer_runtime": get_transformer_capabilities(),
+    }
 
-    with session_scope() as db:
+    boot_cls_df: pd.DataFrame | None = None
+    boot_risk_df: pd.DataFrame | None = None
+    boot_health_rows: list[dict] | None = None
+
+    ctx = nullcontext(db_session) if db_session is not None else session_scope()
+    with ctx as db:
         # 1. Classification Training (Module C)
         cls_df, cls_quality, cls_ds_ver = build_classification_dataset(db)
         if len(cls_df) < 12 or cls_df["target_category"].nunique() < 2:
-            raise RuntimeError(
-                f"Insufficient labeled issues in database for classification training ({len(cls_df)} rows). "
-                "Run ingest_live_github.py first."
-            )
+            if not allow_bootstrap_fallback:
+                raise RuntimeError(
+                    f"Insufficient labeled issues in database for classification training ({len(cls_df)} rows). "
+                    "Run ingest_live_github.py first."
+                )
+            boot_cls_df, boot_risk_df, boot_health_rows = get_bootstrap_training_dataframes()
+            cls_df = pd.concat([cls_df, boot_cls_df], ignore_index=True) if not cls_df.empty else boot_cls_df
+            cls_ds_ver = f"{cls_ds_ver}+bootstrap"
+            report["used_cold_start_bootstrap"] = True
 
         texts = cls_df["model_text"].tolist()
         labels = cls_df["target_category"].tolist()
@@ -186,6 +210,8 @@ def run_training_pipeline() -> dict:
             build_model_text(r["title"], r["body"], labels=None)
             for _, r in all_df.iterrows()
         ]
+        if len(all_texts) < 12:
+            all_texts = list(dict.fromkeys(all_texts + texts))
         ret_tracker = MLflowTracker("maintaineros-duplicate-retrieval")
         emb_dim = int(ml_cfg["retrieval"]["embedding_dim"])
         with ret_tracker.start_run(
@@ -240,9 +266,15 @@ def run_training_pipeline() -> dict:
         horizon = int(ml_cfg["resolution_risk"]["horizon_days"])
         risk_df, risk_quality, risk_ds_ver = build_resolution_risk_dataset(db, horizon_days=horizon)
         if len(risk_df) < 15 or risk_df["target_unresolved"].nunique() < 2:
-            raise RuntimeError(
-                f"Insufficient completed observation-window rows for resolution risk ({len(risk_df)} rows)."
-            )
+            if not allow_bootstrap_fallback:
+                raise RuntimeError(
+                    f"Insufficient completed observation-window rows for resolution risk ({len(risk_df)} rows)."
+                )
+            if boot_risk_df is None:
+                boot_cls_df, boot_risk_df, boot_health_rows = get_bootstrap_training_dataframes()
+            risk_df = pd.concat([risk_df, boot_risk_df], ignore_index=True) if not risk_df.empty else boot_risk_df
+            risk_ds_ver = f"{risk_ds_ver}+bootstrap"
+            report["used_cold_start_bootstrap"] = True
 
         risk_tracker = MLflowTracker("maintaineros-resolution-risk")
         risk_bundles = train_risk_models(
@@ -311,7 +343,7 @@ def run_training_pipeline() -> dict:
         report["models"]["resolution_risk"]["gate_passed"] = ok_risk
 
         # 4. Repository Health Anomaly Detector (Isolation Forest + VAE)
-        repo_ids = all_df["repository_id"].unique().tolist()
+        repo_ids = all_df["repository_id"].unique().tolist() if not all_df.empty else []
         health_rows: list[dict] = []
         for rid in repo_ids:
             series = compute_and_persist_health_metrics(db, rid, granularity="weekly")
@@ -328,6 +360,11 @@ def run_training_pipeline() -> dict:
                         "bug_report_count": m.bug_report_count,
                     }
                 )
+        if len(health_rows) < 6 and allow_bootstrap_fallback:
+            if boot_health_rows is None:
+                _, _, boot_health_rows = get_bootstrap_training_dataframes()
+            health_rows = health_rows + boot_health_rows
+            report["used_cold_start_bootstrap"] = True
 
         anom_cfg = ml_cfg["anomaly_detection"]
         anom_tracker = MLflowTracker("maintaineros-health-anomaly")

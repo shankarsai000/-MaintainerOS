@@ -86,9 +86,25 @@ def load_issues_dataframe(db: Session) -> pd.DataFrame:
                 "labels": list(issue.labels_json or []),
                 "comments_count": issue.comments_count,
                 "reopened_count": issue.reopened_count,
-                "github_created_at": issue.github_created_at,
-                "github_updated_at": issue.github_updated_at,
-                "github_closed_at": issue.github_closed_at,
+                "github_created_at": (
+                    issue.github_created_at
+                    if issue.github_created_at.tzinfo
+                    else issue.github_created_at.replace(tzinfo=UTC)
+                ),
+                "github_updated_at": (
+                    issue.github_updated_at
+                    if issue.github_updated_at.tzinfo
+                    else issue.github_updated_at.replace(tzinfo=UTC)
+                ),
+                "github_closed_at": (
+                    None
+                    if issue.github_closed_at is None
+                    else (
+                        issue.github_closed_at
+                        if issue.github_closed_at.tzinfo
+                        else issue.github_closed_at.replace(tzinfo=UTC)
+                    )
+                ),
             }
         )
     return pd.DataFrame(records)

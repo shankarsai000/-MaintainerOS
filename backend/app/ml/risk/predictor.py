@@ -112,7 +112,9 @@ def split_time_and_repo_aware(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFr
       1) Time-aware chronological split (oldest 80% train, newest 20% test)
       2) Held-out repository validation split (if >= 2 repositories exist)
     """
-    ordered = df.sort_values("github_created_at").reset_index(drop=True)
+    ordered = df.copy()
+    ordered["github_created_at"] = pd.to_datetime(ordered["github_created_at"], utc=True)
+    ordered = ordered.sort_values("github_created_at").reset_index(drop=True)
     split_idx = max(1, int(len(ordered) * 0.8))
     train_df = ordered.iloc[:split_idx].copy()
     time_val_df = ordered.iloc[split_idx:].copy()

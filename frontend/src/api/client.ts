@@ -6,6 +6,7 @@ import type {
   DuplicateSearchResult,
   ExperimentRecord,
   FeedbackRecord,
+  GitHubAccountRepoItem,
   IssueDetail,
   IssueIntelligenceBundle,
   IssueSummary,
@@ -76,12 +77,25 @@ export const api = {
     }),
   logout: () => request<{ status: string }>("/auth/logout", { method: "POST" }),
 
+  listMyGitHubRepos: (maxItems = 50) =>
+    request<GitHubAccountRepoItem[]>(`/repositories/github/my-repos?max_items=${maxItems}`),
   listRepositories: (page = 1, pageSize = 25) =>
     request<{ items: RepositorySummary[]; total: number }>(`/repositories?page=${page}&page_size=${pageSize}`),
-  connectRepository: (owner: string, name: string, max_issues = 100) =>
+  connectRepository: (payload: {
+    repo_url: string;
+    max_issues?: number;
+    verify_account_ownership?: boolean;
+    run_full_workflow?: boolean;
+  }) =>
     request<RepositoryDetail>("/repositories/connect", {
       method: "POST",
-      body: JSON.stringify({ owner, name, sync_immediately: true, max_issues }),
+      body: JSON.stringify({
+        repo_url: payload.repo_url,
+        sync_immediately: true,
+        max_issues: payload.max_issues ?? 100,
+        verify_account_ownership: payload.verify_account_ownership ?? false,
+        run_full_workflow: payload.run_full_workflow ?? true,
+      }),
     }),
   getRepositoryDetail: (repoId: string) => request<RepositoryDetail>(`/repositories/${repoId}`),
   syncRepository: (repoId: string, maxIssues = 100) =>

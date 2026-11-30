@@ -2,17 +2,69 @@
 
 from __future__ import annotations
 
+import re
 import time
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
 from app.core.config import Settings, get_settings
-from app.core.exceptions import ExternalIntegrationError
+from app.core.exceptions import ExternalIntegrationError, ValidationDomainError
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
+
+_GITHUB_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def parse_github_repo_input(
+    repo_url: str | None = None,
+    owner: str | None = None,
+    name: str | None = None,
+) -> tuple[str, str]:
+    """
+    Parse a GitHub repository URL (https://github.com/owner/repo, git@github.com:owner/repo.git)
+    or shorthand (owner/repo) or explicit owner + name pair into (owner, name).
+    """
+    if repo_url and repo_url.strip():
+        raw = repo_url.strip()
+        if raw.startswith("git@github.com:"):
+            path = raw.split(":", 1)[1]
+        elif "://" in raw:
+            parsed = urlparse(raw)
+            host = (parsed.netloc or "").lower()
+            if host and "github.com" not in host:
+                raise ValidationDomainError(
+                    f"Unsupported repository host '{parsed.netloc}'. Please provide a github.com repository URL."
+                )
+            path = parsed.path
+        elif raw.lower().startswith("github.com/"):
+            path = raw[len("github.com/") :]
+        else:
+            path = raw
+
+        parts = [p for p in path.strip("/").split("/") if p]
+        if len(parts) < 2:
+            raise ValidationDomainError(
+                "Invalid GitHub repository link. Expected format: https://github.com/owner/repo or owner/repo."
+            )
+        parsed_owner = parts[0].strip()
+        parsed_name = parts[1].strip()
+        if parsed_name.endswith(".git"):
+            parsed_name = parsed_name[:-4]
+        if not _GITHUB_NAME_RE.match(parsed_owner) or not _GITHUB_NAME_RE.match(parsed_name):
+            raise ValidationDomainError("Invalid GitHub owner or repository name in link.")
+        return parsed_owner, parsed_name
+
+    if owner and owner.strip() and name and name.strip():
+        o, n = owner.strip(), name.strip()
+        if n.endswith(".git"):
+            n = n[:-4]
+        return o, n
+
+    raise ValidationDomainError("Provide either a GitHub repository link (repo_url) or both owner and name.")
 
 
 class GitHubRateLimitError(ExternalIntegrationError):
@@ -127,6 +179,21 @@ class GitHubClient:
     def get_authenticated_user(self) -> dict[str, Any]:
         resp = self._request("GET", "/user")
         return dict(resp.json())
+
+    def list_user_repositories(self, *, max_items: int = 50) -> list[dict[str, Any]]:
+        """List repositories accessible to the authenticated GitHub user account."""
+        resp = self._request(
+            "GET",
+            "/user/repos",
+            params={
+                "affiliation": "owner,collaborator,organization_member",
+                "sort": "updated",
+                "direction": "desc",
+                "per_page": min(100, max_items),
+            },
+        )
+        data = resp.json()
+        return list(data)[:max_items] if isinstance(data, list) else []
 
     def get_repository(self, owner: str, name: str) -> dict[str, Any]:
         resp = self._request("GET", f"/repos/{owner}/{name}")

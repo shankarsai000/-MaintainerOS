@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_github_token_for_user, get_optional_current_user
-from app.core.exceptions import ResourceNotFoundError
+from app.api.deps import get_github_token_for_user, get_optional_current_user, require_current_user
+from app.core.exceptions import AuthenticationError, AuthorizationError, ResourceNotFoundError
 from app.db.models.entities import (
     Issue,
     Prediction,
@@ -18,8 +20,9 @@ from app.db.models.entities import (
 )
 from app.db.repositories.repo_store import create_sync_job, record_audit_log
 from app.db.session import get_db
-from app.integrations.github.client import GitHubClient
+from app.integrations.github.client import GitHubClient, parse_github_repo_input
 from app.schemas.repository import (
+    GitHubAccountRepoItem,
     RepositoryConnectRequest,
     RepositoryDetailResponse,
     RepositoryListResponse,
@@ -27,6 +30,7 @@ from app.schemas.repository import (
     SyncJobResponse,
 )
 from app.services.sync_service import connect_repository_from_github, run_repository_sync
+from app.services.workflow_service import execute_repository_onboarding_workflow
 from app.workers.queue import submit_background_task
 from app.workers.tasks import sync_repository_task
 
@@ -77,6 +81,38 @@ def _build_repo_summary(db: Session, repo: Repository) -> RepositorySummaryRespo
     )
 
 
+@router.get("/github/my-repos", response_model=list[GitHubAccountRepoItem])
+def list_my_github_repositories(
+    max_items: int = Query(default=50, ge=1, le=100),
+    user: User = Depends(require_current_user),
+) -> list[GitHubAccountRepoItem]:
+    """List repositories belonging to or accessible by the signed-in GitHub account."""
+    token = get_github_token_for_user(user)
+    if not token:
+        raise AuthenticationError("Your GitHub session token is unavailable. Please sign in again.")
+    gh = GitHubClient(access_token=token)
+    raw_repos = gh.list_user_repositories(max_items=max_items)
+    items: list[GitHubAccountRepoItem] = []
+    for r in raw_repos:
+        owner_login = str((r.get("owner") or {}).get("login") or "")
+        perms = r.get("permissions") or {}
+        items.append(
+            GitHubAccountRepoItem(
+                github_repo_id=int(r["id"]),
+                owner_login=owner_login,
+                name=str(r["name"]),
+                full_name=str(r["full_name"]),
+                html_url=str(r.get("html_url") or f"https://github.com/{r['full_name']}"),
+                description=r.get("description"),
+                private=bool(r.get("private", False)),
+                open_issues_count=int(r.get("open_issues_count") or 0),
+                stargazers_count=int(r.get("stargazers_count") or 0),
+                permissions={str(k): bool(v) for k, v in perms.items()},
+            )
+        )
+    return items
+
+
 @router.get("", response_model=RepositoryListResponse)
 def list_repositories(
     page: int = Query(default=1, ge=1),
@@ -101,12 +137,34 @@ def connect_repository(
     db: Session = Depends(get_db),
     user: User | None = Depends(get_optional_current_user),
 ) -> RepositoryDetailResponse:
+    owner, name = parse_github_repo_input(payload.repo_url, payload.owner, payload.name)
     token = get_github_token_for_user(user)
     gh = GitHubClient(access_token=token)
+
+    repo_meta = gh.get_repository(owner, name)
+    repo_owner_login = str((repo_meta.get("owner") or {}).get("login") or owner)
+    perms = repo_meta.get("permissions") or {}
+    is_owner_or_member = False
+    if user is not None:
+        is_owner_or_member = (repo_owner_login.lower() == user.username.lower()) or bool(
+            perms.get("admin") or perms.get("push") or perms.get("maintain")
+        )
+
+    if payload.verify_account_ownership:
+        if user is None:
+            raise AuthenticationError(
+                "Please sign in with your GitHub account first to verify that the repository belongs to your account."
+            )
+        if not is_owner_or_member:
+            raise AuthorizationError(
+                f"Repository '{repo_owner_login}/{repo_meta.get('name', name)}' does not belong to the logged-in "
+                f"GitHub account '@{user.username}'."
+            )
+
     repo = connect_repository_from_github(
         db,
-        owner=payload.owner.strip(),
-        name=payload.name.strip(),
+        owner=owner,
+        name=name,
         github_client=gh,
         user_id=user.id if user else None,
     )
@@ -116,7 +174,11 @@ def connect_repository(
         resource_type="repository",
         resource_id=repo.id,
         actor_user_id=user.id if user else None,
-        details={"full_name": repo.full_name},
+        details={
+            "full_name": repo.full_name,
+            "ownership_verified": is_owner_or_member,
+            "run_full_workflow": payload.run_full_workflow,
+        },
         ip_address=request.client.host if request.client else None,
     )
     if payload.sync_immediately:
@@ -127,8 +189,16 @@ def connect_repository(
             max_issues=payload.max_issues,
             sync_comments=False,
         )
+
+    workflow_summary: dict[str, Any] | None = None
+    if payload.run_full_workflow:
+        workflow_summary = execute_repository_onboarding_workflow(db, repo.id)
+
     db.commit()
-    return get_repository_detail(repo.id, db=db)
+    detail = get_repository_detail(repo.id, db=db)
+    detail.ownership_verified = is_owner_or_member
+    detail.workflow_summary = workflow_summary
+    return detail
 
 
 @router.get("/{repository_id}", response_model=RepositoryDetailResponse)
@@ -241,5 +311,6 @@ def trigger_repository_sync(
         max_issues=max_issues,
         job_id=job.id,
     )
+    execute_repository_onboarding_workflow(db, repo.id)
     db.commit()
     return SyncJobResponse.model_validate(job)

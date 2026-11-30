@@ -177,3 +177,116 @@ def test_webhook_signature_rejection_and_idempotency(isolated_env) -> None:
         events = db.query(GitHubWebhookEvent).filter(GitHubWebhookEvent.delivery_id == "deliv-valid-1").all()
         assert len(events) == 1
         assert db.query(Issue).count() == 0  # Repository not connected, safely ignored
+
+
+def test_repo_url_parser_and_account_ownership_workflow(isolated_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.exceptions import ValidationDomainError
+    from app.core.security import create_access_token, encrypt_secret
+    from app.db.repositories.repo_store import get_or_create_user
+    from app.integrations.github.client import parse_github_repo_input
+
+    assert parse_github_repo_input("https://github.com/alice/my-repo") == ("alice", "my-repo")
+    assert parse_github_repo_input("https://github.com/alice/my-repo.git") == ("alice", "my-repo")
+    assert parse_github_repo_input("git@github.com:alice/my-repo.git") == ("alice", "my-repo")
+    assert parse_github_repo_input("alice/my-repo") == ("alice", "my-repo")
+    with pytest.raises(ValidationDomainError):
+        parse_github_repo_input("https://gitlab.com/alice/my-repo")
+
+    def fake_get_repo(self, owner: str, name: str) -> dict:
+        return {
+            "id": 9001 if owner == "alice" else 9002,
+            "name": name,
+            "full_name": f"{owner}/{name}",
+            "owner": {"login": owner},
+            "description": "Test owned repo",
+            "default_branch": "main",
+            "language": "Python",
+            "stargazers_count": 10,
+            "open_issues_count": 2,
+            "private": False,
+            "permissions": {"admin": owner == "alice", "push": owner == "alice"},
+        }
+
+    def fake_list_issues(self, owner: str, name: str, **kwargs) -> list[dict]:
+        return [
+            {
+                "id": 8801,
+                "number": 1,
+                "title": "Bug: crash when loading config",
+                "body": "Traceback when parsing yaml",
+                "state": "open",
+                "user": {"login": "alice"},
+                "author_association": "OWNER",
+                "labels": [{"name": "bug"}],
+                "comments": 0,
+                "created_at": "2026-10-01T10:00:00Z",
+                "updated_at": "2026-10-01T10:00:00Z",
+            },
+            {
+                "id": 8802,
+                "number": 2,
+                "title": "Docs: update README setup steps",
+                "body": "Clarify environment variables",
+                "state": "closed",
+                "user": {"login": "alice"},
+                "author_association": "OWNER",
+                "labels": [{"name": "documentation"}],
+                "comments": 0,
+                "created_at": "2026-10-02T10:00:00Z",
+                "updated_at": "2026-10-05T10:00:00Z",
+                "closed_at": "2026-10-05T10:00:00Z",
+            },
+        ]
+
+    monkeypatch.setattr(GitHubClient, "get_repository", fake_get_repo)
+    monkeypatch.setattr(GitHubClient, "list_issues", fake_list_issues)
+    monkeypatch.setattr(GitHubClient, "list_pull_requests", lambda self, owner, name, **kw: [])
+
+    client = TestClient(app)
+
+    # 1. Unauthenticated ownership check -> 401
+    unauth = client.post(
+        "/api/v1/repositories/connect",
+        json={"repo_url": "https://github.com/alice/my-repo", "verify_account_ownership": True},
+    )
+    assert unauth.status_code == 401
+
+    # Sign in as @alice
+    with session_scope() as db:
+        user = get_or_create_user(
+            db,
+            github_user_id=4242,
+            username="alice",
+            encrypted_access_token=encrypt_secret("ghp_testtoken123"),
+        )
+        jwt_token = create_access_token(user.id, extra_claims={"username": "alice"})
+
+    headers = {"Authorization": f"Bearer {jwt_token}"}
+
+    # 2. Foreign repository -> 403 AuthorizationError
+    foreign = client.post(
+        "/api/v1/repositories/connect",
+        headers=headers,
+        json={"repo_url": "https://github.com/someone-else/other-repo", "verify_account_ownership": True},
+    )
+    assert foreign.status_code == 403
+
+    # 3. Owned repository -> 200 + full ML workflow executed automatically!
+    owned = client.post(
+        "/api/v1/repositories/connect",
+        headers=headers,
+        json={
+            "repo_url": "https://github.com/alice/my-repo",
+            "verify_account_ownership": True,
+            "run_full_workflow": True,
+        },
+    )
+    assert owned.status_code == 200
+    data = owned.json()
+    assert data["full_name"] == "alice/my-repo"
+    assert data["ownership_verified"] is True
+    assert data["workflow_summary"]["models_ready"] is True
+    assert data["workflow_summary"]["issues_analyzed"] == 2
+    assert data["workflow_summary"]["classifications_created"] == 2
+    assert data["workflow_summary"]["embeddings_indexed"] == 2
+    assert data["workflow_summary"]["risk_explanations_created"] == 2
