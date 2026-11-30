@@ -17,6 +17,7 @@ export function RepositoriesPage() {
   const [loadingMyRepos, setLoadingMyRepos] = useState(false);
 
   const [connecting, setConnecting] = useState(false);
+  const [seeding, setSeeding] = useState(false);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [connectedResult, setConnectedResult] = useState<RepositoryDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -57,6 +58,27 @@ export function RepositoriesPage() {
       setError(err instanceof ApiError ? err.message : "Failed to connect repository.");
     } finally {
       setConnecting(false);
+    }
+  };
+
+  const handleSeedDemo = async () => {
+    if (!repoUrl.trim()) return;
+    setError(null);
+    setConnectedResult(null);
+    setSeeding(true);
+    try {
+      const repo = await api.seedDemoIssues({
+        repo_url: repoUrl.trim(),
+        verify_account_ownership: verifyOwnership,
+      });
+      await refreshRepositories();
+      setSelectedRepoId(repo.id);
+      setConnectedResult(repo);
+      setRepoUrl("");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to populate sample issues.");
+    } finally {
+      setSeeding(false);
     }
   };
 
@@ -137,14 +159,27 @@ export function RepositoriesPage() {
               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
             />
           </div>
-          <button
-            type="submit"
-            disabled={connecting || !repoUrl.trim()}
-            className="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
-          >
-            <Plus className="h-4 w-4" />
-            {connecting ? "Running Workflow..." : "Connect & Run Workflow"}
-          </button>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <button
+              type="submit"
+              disabled={connecting || seeding || !repoUrl.trim()}
+              className="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+            >
+              <Plus className="h-4 w-4" />
+              {connecting ? "Running Workflow..." : "Connect & Run Workflow"}
+            </button>
+            {auth?.authenticated && (
+              <button
+                type="button"
+                onClick={handleSeedDemo}
+                disabled={connecting || seeding || !repoUrl.trim()}
+                title="Creates 20 diverse sample issues (all categories, duplicates, risk profiles, comments & state changes) without pushing code"
+                className="inline-flex items-center justify-center gap-2 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-2 text-xs font-medium text-indigo-200 hover:bg-indigo-500/20 disabled:opacity-50"
+              >
+                {seeding ? "Seeding 20 Issues..." : "Seed 20 Sample Issues"}
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-6 pt-1 text-xs text-slate-300">
@@ -207,6 +242,15 @@ export function RepositoriesPage() {
           </div>
 
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-5 text-xs">
+            {connectedResult.seed_summary && (
+              <div className="col-span-2 sm:col-span-5 rounded-lg border border-indigo-500/30 bg-indigo-950/20 px-3 py-2 text-indigo-200">
+                GitHub Issues Populated: <strong>{connectedResult.seed_summary.issues_created_on_github}</strong> created
+                ({connectedResult.seed_summary.skipped_existing} existing skipped,{" "}
+                {connectedResult.seed_summary.comments_added} comments,{" "}
+                {connectedResult.seed_summary.closed_count} closed,{" "}
+                {connectedResult.seed_summary.reopened_count} reopened)
+              </div>
+            )}
             <div className="rounded-lg bg-slate-950/60 p-2.5">
               <p className="text-slate-400">Issues Analyzed</p>
               <p className="mt-1 text-base font-bold text-white">

@@ -26,9 +26,11 @@ from app.schemas.repository import (
     RepositoryConnectRequest,
     RepositoryDetailResponse,
     RepositoryListResponse,
+    RepositorySeedDemoRequest,
     RepositorySummaryResponse,
     SyncJobResponse,
 )
+from app.services.demo_seeder_service import seed_repository_with_sample_issues
 from app.services.sync_service import connect_repository_from_github, run_repository_sync
 from app.services.workflow_service import execute_repository_onboarding_workflow
 from app.workers.queue import submit_background_task
@@ -198,6 +200,68 @@ def connect_repository(
     detail = get_repository_detail(repo.id, db=db)
     detail.ownership_verified = is_owner_or_member
     detail.workflow_summary = workflow_summary
+    return detail
+
+
+@router.post("/seed-demo-issues", response_model=RepositoryDetailResponse)
+def seed_demo_issues(
+    payload: RepositorySeedDemoRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_current_user),
+) -> RepositoryDetailResponse:
+    """
+    Push 20 diverse sample issues (without pushing any code) into an owned demo repository,
+    sync them, and execute the full MaintainerOS ML workflow.
+    """
+    owner, name = parse_github_repo_input(payload.repo_url)
+    token = get_github_token_for_user(user)
+    if not token:
+        raise AuthenticationError("Your GitHub session token is unavailable. Please sign in again.")
+
+    gh = GitHubClient(access_token=token)
+    repo_meta = gh.get_repository(owner, name)
+    repo_owner_login = str((repo_meta.get("owner") or {}).get("login") or owner)
+    perms = repo_meta.get("permissions") or {}
+    is_owner_or_member = (repo_owner_login.lower() == user.username.lower()) or bool(
+        perms.get("admin") or perms.get("push") or perms.get("maintain")
+    )
+    if payload.verify_account_ownership and not is_owner_or_member:
+        raise AuthorizationError(
+            f"Repository '{repo_owner_login}/{repo_meta.get('name', name)}' does not belong to '@{user.username}'."
+        )
+
+    seed_res = seed_repository_with_sample_issues(
+        db,
+        owner=owner,
+        name=name,
+        github_client=gh,
+        user_id=user.id,
+    )
+    record_audit_log(
+        db,
+        action="demo_issues_seeded",
+        resource_type="repository",
+        resource_id=seed_res["repository_id"],
+        actor_user_id=user.id,
+        details={
+            "full_name": seed_res["full_name"],
+            "issues_created_on_github": seed_res["issues_created_on_github"],
+        },
+        ip_address=request.client.host if request.client else None,
+    )
+    db.commit()
+
+    detail = get_repository_detail(seed_res["repository_id"], db=db)
+    detail.ownership_verified = is_owner_or_member
+    detail.workflow_summary = seed_res["workflow_summary"]
+    detail.seed_summary = {
+        "issues_created_on_github": seed_res["issues_created_on_github"],
+        "skipped_existing": seed_res["skipped_existing"],
+        "comments_added": seed_res["comments_added"],
+        "closed_count": seed_res["closed_count"],
+        "reopened_count": seed_res["reopened_count"],
+    }
     return detail
 
 

@@ -86,6 +86,13 @@ export interface RepositoryDetail extends RepositorySummary {
   } | null;
   ownership_verified?: boolean;
   workflow_summary?: WorkflowSummary | null;
+  seed_summary?: {
+    issues_created_on_github: number;
+    skipped_existing: number;
+    comments_added: number;
+    closed_count: number;
+    reopened_count: number;
+  } | null;
 }
 
 export interface IssueSummary {

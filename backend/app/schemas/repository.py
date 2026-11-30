@@ -22,6 +22,11 @@ class RepositoryConnectRequest(BaseModel):
     max_issues: int = Field(default=100, ge=10, le=1000)
 
 
+class RepositorySeedDemoRequest(BaseModel):
+    repo_url: str = Field(..., min_length=3, max_length=512)
+    verify_account_ownership: bool = True
+
+
 class GitHubAccountRepoItem(BaseModel):
     github_repo_id: int
     owner_login: str
@@ -79,6 +84,7 @@ class RepositoryDetailResponse(RepositorySummaryResponse):
     latest_health: dict[str, Any] | None = None
     ownership_verified: bool = False
     workflow_summary: dict[str, Any] | None = None
+    seed_summary: dict[str, Any] | None = None
 
 
 class RepositoryListResponse(BaseModel):

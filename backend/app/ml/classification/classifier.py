@@ -88,6 +88,25 @@ def _evaluate_predictions(
     }
 
 
+def _safe_stratified_split(
+    texts: list[str],
+    labels: list[str],
+    *,
+    random_seed: int,
+) -> tuple[list[str], list[str], list[str], list[str]]:
+    unique_labels = sorted(set(labels))
+    min_class_count = min(labels.count(c) for c in unique_labels)
+    val_count = max(1, int(round(len(labels) * 0.2)))
+    can_stratify = min_class_count >= 2 and val_count >= len(unique_labels)
+    return train_test_split(
+        texts,
+        labels,
+        test_size=0.2,
+        random_state=random_seed,
+        stratify=labels if can_stratify else None,
+    )
+
+
 def train_tfidf_logreg_baseline(
     texts: list[str],
     labels: list[str],
@@ -98,12 +117,8 @@ def train_tfidf_logreg_baseline(
 ) -> ClassificationBundle:
     """Train baseline TF-IDF + Class-Balanced Logistic Regression classifier."""
     unique_labels = sorted(set(labels))
-    x_train, x_val, y_train, y_val = train_test_split(
-        texts,
-        labels,
-        test_size=0.2,
-        random_state=random_seed,
-        stratify=labels if min(labels.count(c) for c in unique_labels) >= 2 else None,
+    x_train, x_val, y_train, y_val = _safe_stratified_split(
+        texts, labels, random_seed=random_seed
     )
 
     pipeline = Pipeline(
@@ -157,13 +172,8 @@ def train_optuna_multiview_classifier(
     with cross-validated macro-F1 optimization.
     """
     unique_labels = sorted(set(labels))
-    min_class_count = min(labels.count(c) for c in unique_labels)
-    x_train, x_val, y_train, y_val = train_test_split(
-        texts,
-        labels,
-        test_size=0.2,
-        random_state=random_seed,
-        stratify=labels if min_class_count >= 2 else None,
+    x_train, x_val, y_train, y_val = _safe_stratified_split(
+        texts, labels, random_seed=random_seed
     )
 
     def build_pipe(trial_params: dict[str, Any]) -> Pipeline:

@@ -290,3 +290,129 @@ def test_repo_url_parser_and_account_ownership_workflow(isolated_env, monkeypatc
     assert data["workflow_summary"]["classifications_created"] == 2
     assert data["workflow_summary"]["embeddings_indexed"] == 2
     assert data["workflow_summary"]["risk_explanations_created"] == 2
+
+
+def test_seed_demo_issues_endpoint_and_idempotency(isolated_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.security import create_access_token, encrypt_secret
+    from app.db.repositories.repo_store import get_or_create_user
+
+    remote_issues: list[dict] = []
+    remote_comments: dict[int, list[dict]] = {}
+    comment_id_seq = {"n": 100}
+
+    def fake_get_repo(self, owner: str, name: str) -> dict:
+        return {
+            "id": 7711 if owner == "alice" else 7722,
+            "name": name,
+            "full_name": f"{owner}/{name}",
+            "owner": {"login": owner},
+            "description": "Demo issue sandbox",
+            "default_branch": "main",
+            "language": None,
+            "stargazers_count": 0,
+            "open_issues_count": sum(1 for i in remote_issues if i["state"] == "open"),
+            "private": False,
+            "has_issues": True,
+            "permissions": {"admin": owner == "alice", "push": owner == "alice"},
+        }
+
+    def fake_list_issues(self, owner: str, name: str, **kwargs) -> list[dict]:
+        return list(remote_issues)
+
+    def fake_create_issue(self, owner: str, name: str, *, title: str, body: str, labels=None) -> dict:
+        num = len(remote_issues) + 1
+        item = {
+            "id": 50000 + num,
+            "number": num,
+            "title": title,
+            "body": body,
+            "state": "open",
+            "user": {"login": owner},
+            "author_association": "OWNER",
+            "labels": [{"name": lbl} for lbl in (labels or [])],
+            "comments": 0,
+            "html_url": f"https://github.com/{owner}/{name}/issues/{num}",
+            "created_at": "2026-11-29T10:00:00Z",
+            "updated_at": "2026-11-29T10:00:00Z",
+            "closed_at": None,
+        }
+        remote_issues.append(item)
+        return item
+
+    def fake_update_issue(self, owner: str, name: str, issue_number: int, *, state=None, labels=None) -> dict:
+        item = remote_issues[issue_number - 1]
+        if state:
+            item["state"] = state
+            item["closed_at"] = "2026-11-29T11:00:00Z" if state == "closed" else None
+            item["updated_at"] = "2026-11-29T11:00:00Z"
+        return item
+
+    def fake_create_comment(self, owner: str, name: str, issue_number: int, *, body: str) -> dict:
+        comment_id_seq["n"] += 1
+        c = {
+            "id": comment_id_seq["n"],
+            "user": {"login": owner},
+            "author_association": "OWNER",
+            "body": body,
+            "created_at": "2026-11-29T10:30:00Z",
+            "updated_at": "2026-11-29T10:30:00Z",
+        }
+        remote_comments.setdefault(issue_number, []).append(c)
+        remote_issues[issue_number - 1]["comments"] = len(remote_comments[issue_number])
+        return c
+
+    monkeypatch.setattr(GitHubClient, "get_repository", fake_get_repo)
+    monkeypatch.setattr(GitHubClient, "list_issues", fake_list_issues)
+    monkeypatch.setattr(GitHubClient, "list_pull_requests", lambda self, owner, name, **kw: [])
+    monkeypatch.setattr(GitHubClient, "create_issue", fake_create_issue)
+    monkeypatch.setattr(GitHubClient, "update_issue", fake_update_issue)
+    monkeypatch.setattr(GitHubClient, "create_issue_comment", fake_create_comment)
+    monkeypatch.setattr(GitHubClient, "list_issue_comments", lambda self, o, n, num, **kw: remote_comments.get(num, []))
+
+    with session_scope() as db:
+        user = get_or_create_user(
+            db,
+            github_user_id=5555,
+            username="alice",
+            encrypted_access_token=encrypt_secret("ghp_demo_write_token"),
+        )
+        jwt_token = create_access_token(user.id, extra_claims={"username": "alice"})
+
+    headers = {"Authorization": f"Bearer {jwt_token}"}
+    client = TestClient(app)
+
+    # Foreign repo blocked
+    forbidden = client.post(
+        "/api/v1/repositories/seed-demo-issues",
+        headers=headers,
+        json={"repo_url": "https://github.com/other/repo", "verify_account_ownership": True},
+    )
+    assert forbidden.status_code == 403
+
+    # First run creates all 20 sample issues + runs ML workflow
+    res1 = client.post(
+        "/api/v1/repositories/seed-demo-issues",
+        headers=headers,
+        json={"repo_url": "https://github.com/alice/issue", "verify_account_ownership": True},
+    )
+    assert res1.status_code == 200
+    body1 = res1.json()
+    assert body1["seed_summary"]["issues_created_on_github"] == 20
+    assert body1["seed_summary"]["closed_count"] == 5
+    assert body1["seed_summary"]["reopened_count"] == 1
+    assert body1["seed_summary"]["comments_added"] == 9
+    assert body1["workflow_summary"]["issues_analyzed"] == 20
+    assert body1["workflow_summary"]["classifications_created"] == 20
+    assert body1["workflow_summary"]["embeddings_indexed"] == 20
+    assert body1["workflow_summary"]["risk_explanations_created"] == 20
+
+    # Second run is idempotent (0 new GitHub issues created)
+    res2 = client.post(
+        "/api/v1/repositories/seed-demo-issues",
+        headers=headers,
+        json={"repo_url": "https://github.com/alice/issue", "verify_account_ownership": True},
+    )
+    assert res2.status_code == 200
+    body2 = res2.json()
+    assert body2["seed_summary"]["issues_created_on_github"] == 0
+    assert body2["seed_summary"]["skipped_existing"] == 20

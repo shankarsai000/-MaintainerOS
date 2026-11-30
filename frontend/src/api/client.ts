@@ -97,6 +97,14 @@ export const api = {
         run_full_workflow: payload.run_full_workflow ?? true,
       }),
     }),
+  seedDemoIssues: (payload: { repo_url: string; verify_account_ownership?: boolean }) =>
+    request<RepositoryDetail>("/repositories/seed-demo-issues", {
+      method: "POST",
+      body: JSON.stringify({
+        repo_url: payload.repo_url,
+        verify_account_ownership: payload.verify_account_ownership ?? true,
+      }),
+    }),
   getRepositoryDetail: (repoId: string) => request<RepositoryDetail>(`/repositories/${repoId}`),
   syncRepository: (repoId: string, maxIssues = 100) =>
     request<SyncJob>(`/repositories/${repoId}/sync?max_issues=${maxIssues}`, { method: "POST" }),

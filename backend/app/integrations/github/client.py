@@ -108,6 +108,7 @@ class GitHubClient:
         path_or_url: str,
         *,
         params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
         max_retries: int = 3,
     ) -> httpx.Response:
         url = path_or_url if path_or_url.startswith("http") else f"{self.base_url}{path_or_url}"
@@ -117,7 +118,13 @@ class GitHubClient:
         with httpx.Client(timeout=20.0, transport=self.transport) as client:
             for attempt in range(max_retries + 1):
                 try:
-                    resp = client.request(method, url, params=params, headers=self._headers())
+                    resp = client.request(
+                        method,
+                        url,
+                        params=params,
+                        json=json_body,
+                        headers=self._headers(),
+                    )
                     if "X-RateLimit-Remaining" in resp.headers:
                         self.last_rate_limit_remaining = int(resp.headers["X-RateLimit-Remaining"])
                     if "X-RateLimit-Reset" in resp.headers:
@@ -269,3 +276,53 @@ class GitHubClient:
         )
         data = resp.json()
         return list(data)[:max_items] if isinstance(data, list) else []
+
+    def create_issue(
+        self,
+        owner: str,
+        name: str,
+        *,
+        title: str,
+        body: str,
+        labels: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Create a real GitHub issue on the target repository."""
+        payload: dict[str, Any] = {"title": title, "body": body}
+        if labels:
+            payload["labels"] = labels
+        resp = self._request("POST", f"/repos/{owner}/{name}/issues", json_body=payload)
+        return dict(resp.json())
+
+    def update_issue(
+        self,
+        owner: str,
+        name: str,
+        issue_number: int,
+        *,
+        state: str | None = None,
+        labels: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Update issue state (open/closed) or labels on GitHub."""
+        payload: dict[str, Any] = {}
+        if state is not None:
+            payload["state"] = state
+        if labels is not None:
+            payload["labels"] = labels
+        resp = self._request("PATCH", f"/repos/{owner}/{name}/issues/{issue_number}", json_body=payload)
+        return dict(resp.json())
+
+    def create_issue_comment(
+        self,
+        owner: str,
+        name: str,
+        issue_number: int,
+        *,
+        body: str,
+    ) -> dict[str, Any]:
+        """Add a comment to a GitHub issue."""
+        resp = self._request(
+            "POST",
+            f"/repos/{owner}/{name}/issues/{issue_number}/comments",
+            json_body={"body": body},
+        )
+        return dict(resp.json())

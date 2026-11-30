@@ -67,16 +67,19 @@ def run_training_pipeline(
     with ctx as db:
         # 1. Classification Training (Module C)
         cls_df, cls_quality, cls_ds_ver = build_classification_dataset(db)
-        if len(cls_df) < 12 or cls_df["target_category"].nunique() < 2:
+        min_cls_support = int(cls_df["target_category"].value_counts().min()) if not cls_df.empty else 0
+        if len(cls_df) < 30 or cls_df["target_category"].nunique() < 2 or min_cls_support < 4:
             if not allow_bootstrap_fallback:
-                raise RuntimeError(
-                    f"Insufficient labeled issues in database for classification training ({len(cls_df)} rows). "
-                    "Run ingest_live_github.py first."
-                )
-            boot_cls_df, boot_risk_df, boot_health_rows = get_bootstrap_training_dataframes()
-            cls_df = pd.concat([cls_df, boot_cls_df], ignore_index=True) if not cls_df.empty else boot_cls_df
-            cls_ds_ver = f"{cls_ds_ver}+bootstrap"
-            report["used_cold_start_bootstrap"] = True
+                if len(cls_df) < 12 or cls_df["target_category"].nunique() < 2:
+                    raise RuntimeError(
+                        f"Insufficient labeled issues in database for classification training ({len(cls_df)} rows). "
+                        "Run ingest_live_github.py first."
+                    )
+            else:
+                boot_cls_df, boot_risk_df, boot_health_rows = get_bootstrap_training_dataframes()
+                cls_df = pd.concat([cls_df, boot_cls_df], ignore_index=True) if not cls_df.empty else boot_cls_df
+                cls_ds_ver = f"{cls_ds_ver}+bootstrap"
+                report["used_cold_start_bootstrap"] = True
 
         texts = cls_df["model_text"].tolist()
         labels = cls_df["target_category"].tolist()
