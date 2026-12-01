@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
 
@@ -226,7 +226,8 @@ class GitHubClient:
             "per_page": min(100, max_items),
         }
         if since is not None:
-            init_params["since"] = since.isoformat()
+            since_utc = since.astimezone(UTC) if since.tzinfo else since.replace(tzinfo=UTC)
+            init_params["since"] = since_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
         params: dict[str, Any] | None = init_params
 
         while next_url and len(results) < max_items:

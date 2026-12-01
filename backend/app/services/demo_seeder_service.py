@@ -355,6 +355,7 @@ def seed_repository_with_sample_issues(
         github_client=github_client,
         max_issues=100,
         sync_comments=True,
+        full_resync=True,
     )
     workflow_summary = execute_repository_onboarding_workflow(db, repo.id, max_issues_to_analyze=50)
 

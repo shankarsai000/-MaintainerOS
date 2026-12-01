@@ -416,3 +416,18 @@ def test_seed_demo_issues_endpoint_and_idempotency(isolated_env, monkeypatch: py
     body2 = res2.json()
     assert body2["seed_summary"]["issues_created_on_github"] == 0
     assert body2["seed_summary"]["skipped_existing"] == 20
+
+
+def test_list_issues_formats_since_as_utc_without_microseconds() -> None:
+    from datetime import datetime
+
+    captured_params: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_params.append(dict(request.url.params))
+        return httpx.Response(200, json=[])
+
+    client = GitHubClient(transport=httpx.MockTransport(handler))
+    naive_dt = datetime(2026, 12, 1, 3, 40, 49, 437366)
+    client.list_issues("octo", "demo", since=naive_dt)
+    assert captured_params[0]["since"] == "2026-12-01T03:40:49Z"

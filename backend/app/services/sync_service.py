@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
-from app.db.models.entities import Repository, RepositorySyncJob
+from app.db.models.entities import Issue, Repository, RepositorySyncJob
 from app.db.repositories.issue_store import (
+    parse_github_datetime,
     upsert_issue_comment_from_payload,
     upsert_issue_from_payload,
 )
@@ -52,6 +54,7 @@ def run_repository_sync(
     github_client: GitHubClient,
     max_issues: int = 100,
     sync_comments: bool = False,
+    full_resync: bool = False,
     job_id: str | None = None,
 ) -> RepositorySyncJob:
     """Execute historical or incremental repository synchronization and persist snapshots."""
@@ -59,9 +62,19 @@ def run_repository_sync(
     if repo is None:
         raise ValueError(f"Repository {repository_id} not found")
 
+    existing_issue_count = int(
+        db.scalar(
+            select(func.count(Issue.id)).where(
+                Issue.repository_id == repo.id, Issue.is_pull_request.is_(False)
+            )
+        )
+        or 0
+    )
+    effective_since = None if (full_resync or existing_issue_count == 0) else repo.sync_cursor_since
+
     job = db.get(RepositorySyncJob, job_id) if job_id else None
     if job is None:
-        job_type = "incremental_sync" if repo.sync_cursor_since else "initial_backfill"
+        job_type = "incremental_sync" if effective_since else "initial_backfill"
         job = create_sync_job(db, repository_id=repo.id, job_type=job_type)
 
     job.status = "running"
@@ -80,7 +93,7 @@ def run_repository_sync(
             repo.owner,
             repo.name,
             state="all",
-            since=repo.sync_cursor_since,
+            since=effective_since,
             max_items=max_issues,
             include_pull_requests=False,
         )
@@ -128,7 +141,11 @@ def run_repository_sync(
 
         now = datetime.now(UTC)
         repo.last_synced_at = now
-        repo.sync_cursor_since = now
+        if issues_payloads:
+            max_updated = max(
+                (parse_github_datetime(item.get("updated_at")) or now) for item in issues_payloads
+            )
+            repo.sync_cursor_since = max_updated
 
         job.issues_fetched = len(issues_payloads)
         job.issues_created = created_count
