@@ -23,6 +23,7 @@ def build_engine(settings: Settings | None = None) -> Engine:
             resolved.parent.mkdir(parents=True, exist_ok=True)
             url = f"sqlite:///{resolved.as_posix()}"
         connect_args["check_same_thread"] = False
+        connect_args["timeout"] = 30
 
     engine = create_engine(
         url,
@@ -37,6 +38,7 @@ def build_engine(settings: Settings | None = None) -> Engine:
             cursor = dbapi_conn.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=15000")
             cursor.close()
 
     return engine

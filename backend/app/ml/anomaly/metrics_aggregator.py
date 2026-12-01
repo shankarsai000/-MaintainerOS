@@ -13,8 +13,12 @@ from app.db.models.entities import Issue, Prediction, RepositoryHealthMetric
 from app.ml.data.dataset_builder import map_issue_to_category
 
 
+def _as_utc(dt: datetime) -> datetime:
+    return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
 def _floor_period(dt: datetime, granularity: str) -> datetime:
-    d = dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+    d = _as_utc(dt)
     if granularity == "daily":
         return d.replace(hour=0, minute=0, second=0, microsecond=0)
     # Weekly starts on Monday 00:00 UTC
@@ -59,14 +63,24 @@ def compute_and_persist_health_metrics(
         if p.issue_id and p.issue_id not in pred_cat_by_issue:
             pred_cat_by_issue[p.issue_id] = p.predicted_label
 
-    min_dt = min(item.github_created_at for item in all_items)
+    min_dt = min(_as_utc(item.github_created_at) for item in all_items)
     max_dt = max(
         max(
-            item.github_created_at,
-            item.github_closed_at or item.github_created_at,
+            _as_utc(item.github_created_at),
+            _as_utc(item.github_closed_at) if item.github_closed_at else _as_utc(item.github_created_at),
         )
         for item in all_items
     )
+
+    existing_rows = db.scalars(
+        select(RepositoryHealthMetric).where(
+            RepositoryHealthMetric.repository_id == repository_id,
+            RepositoryHealthMetric.granularity == granularity,
+        )
+    ).all()
+    existing_by_period: dict[datetime, RepositoryHealthMetric] = {
+        _as_utc(m.period_start): m for m in existing_rows
+    }
 
     cur = _floor_period(min_dt, granularity)
     end_bound = _floor_period(max_dt, granularity)
@@ -130,13 +144,7 @@ def compute_and_persist_health_metrics(
 
         median_res = round(float(np.median(resolution_hours)), 2) if resolution_hours else None
 
-        existing = db.scalar(
-            select(RepositoryHealthMetric).where(
-                RepositoryHealthMetric.repository_id == repository_id,
-                RepositoryHealthMetric.period_start == p_start,
-                RepositoryHealthMetric.granularity == granularity,
-            )
-        )
+        existing = existing_by_period.get(_as_utc(p_start))
         if existing is None:
             existing = RepositoryHealthMetric(
                 repository_id=repository_id,
@@ -145,6 +153,7 @@ def compute_and_persist_health_metrics(
                 granularity=granularity,
             )
             db.add(existing)
+            existing_by_period[_as_utc(p_start)] = existing
 
         existing.opened_issues_count = opened_issues
         existing.closed_issues_count = closed_issues

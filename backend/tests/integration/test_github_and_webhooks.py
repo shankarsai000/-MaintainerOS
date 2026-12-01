@@ -431,3 +431,58 @@ def test_list_issues_formats_since_as_utc_without_microseconds() -> None:
     naive_dt = datetime(2026, 12, 1, 3, 40, 49, 437366)
     client.list_issues("octo", "demo", since=naive_dt)
     assert captured_params[0]["since"] == "2026-12-01T03:40:49Z"
+
+
+def test_health_metrics_mixed_naive_and_aware_timestamps_idempotent(isolated_env) -> None:
+    from datetime import UTC, datetime
+
+    from app.db.repositories.issue_store import upsert_issue_from_payload
+    from app.db.repositories.repo_store import upsert_repository
+    from app.ml.anomaly.metrics_aggregator import compute_and_persist_health_metrics
+
+    with session_scope() as db:
+        repo = upsert_repository(
+            db,
+            github_repo_id=3131,
+            owner="octo",
+            name="tz",
+            full_name="octo/tz",
+        )
+        upsert_issue_from_payload(
+            db,
+            repository_id=repo.id,
+            payload={
+                "id": 7001,
+                "number": 1,
+                "title": "Earlier issue",
+                "body": "Body",
+                "state": "closed",
+                "created_at": "2026-11-01T10:00:00Z",
+                "updated_at": "2026-11-02T10:00:00Z",
+                "closed_at": "2026-11-02T10:00:00Z",
+            },
+        )
+        repo_id = repo.id
+
+    # Second session loads tz-naive Issue from SQLite and adds a tz-aware Issue in the same session
+    with session_scope() as db:
+        upsert_issue_from_payload(
+            db,
+            repository_id=repo_id,
+            payload={
+                "id": 7002,
+                "number": 2,
+                "title": "Newer issue",
+                "body": "Body 2",
+                "state": "open",
+                "created_at": datetime(2026, 11, 20, 12, 0, tzinfo=UTC).isoformat(),
+                "updated_at": datetime(2026, 11, 20, 12, 0, tzinfo=UTC).isoformat(),
+            },
+        )
+        metrics1 = compute_and_persist_health_metrics(db, repo_id, granularity="weekly")
+        assert len(metrics1) >= 1
+
+    # Re-run aggregation on persisted metrics (must update idempotently without IntegrityError)
+    with session_scope() as db:
+        metrics2 = compute_and_persist_health_metrics(db, repo_id, granularity="weekly")
+        assert len(metrics2) == len(metrics1)

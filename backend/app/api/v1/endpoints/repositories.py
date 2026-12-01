@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -265,6 +266,10 @@ def seed_demo_issues(
     return detail
 
 
+def _utc_key(dt: datetime) -> datetime:
+    return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
 @router.get("/{repository_id}", response_model=RepositoryDetailResponse)
 def get_repository_detail(
     repository_id: str,
@@ -290,7 +295,7 @@ def get_repository_detail(
     ).all()
     cat_breakdown: dict[str, int] = {}
     seen_cls: set[str] = set()
-    for p in sorted(cls_preds, key=lambda x: x.created_at, reverse=True):
+    for p in sorted(cls_preds, key=lambda x: _utc_key(x.created_at), reverse=True):
         if p.issue_id and p.issue_id in seen_cls:
             continue
         if p.issue_id:
@@ -305,7 +310,7 @@ def get_repository_detail(
     ).all()
     high_risk_count = 0
     seen_risk: set[str] = set()
-    for p in sorted(risk_preds, key=lambda x: x.created_at, reverse=True):
+    for p in sorted(risk_preds, key=lambda x: _utc_key(x.created_at), reverse=True):
         if p.issue_id and p.issue_id in seen_risk:
             continue
         if p.issue_id:

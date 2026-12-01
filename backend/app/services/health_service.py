@@ -117,21 +117,25 @@ def get_or_detect_anomalies(
         ]
         detected = detect_health_anomalies(rows, bundle=bundle, zscore_threshold=z_thresh)
 
+        existing_anoms = db.scalars(
+            select(Anomaly).where(Anomaly.repository_id == repository_id)
+        ).all()
+        from app.ml.anomaly.metrics_aggregator import _as_utc
+
+        existing_keys = {
+            (_as_utc(a.detected_at), a.metric_name) for a in existing_anoms
+        }
+
         for item in detected:
-            exists = db.scalar(
-                select(Anomaly).where(
-                    Anomaly.repository_id == repository_id,
-                    Anomaly.detected_at == item["detected_at"],
-                    Anomaly.metric_name == item["metric_name"],
-                )
-            )
-            if exists is None:
+            det_dt = _as_utc(item["detected_at"])
+            if (det_dt, item["metric_name"]) not in existing_keys:
+                existing_keys.add((det_dt, item["metric_name"]))
                 db.add(
                     Anomaly(
                         repository_id=repository_id,
                         health_metric_id=item["health_metric_id"],
                         model_version_id=mv_id,
-                        detected_at=item["detected_at"],
+                        detected_at=det_dt,
                         metric_name=item["metric_name"],
                         observed_value=item["observed_value"],
                         expected_min=item["expected_min"],
